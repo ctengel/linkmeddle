@@ -181,6 +181,14 @@ def get_thing_or_404(session: Session, thing_id: uuid.UUID) -> Thing:
     return thing
 
 
+def get_run_or_404(session: Session, run_id: uuid.UUID) -> Run:
+    """Fetch a run by id or raise 404."""
+    run = session.get(Run, run_id)
+    if run is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
+    return run
+
+
 def _finish(session: Session, run: Run) -> RunRead:
     """Commit the in-progress run and return its serialized view (the submit_result tail)."""
     session.add(run)
@@ -523,6 +531,12 @@ def list_runs(limit: int = 50, success: Optional[bool] = None,
                         playlist_count=r.playlist_count, starttime=r.starttime,
                         endtime=r.endtime, success=r.success)
             for r, t in session.exec(stmt).all()]
+
+
+@app.get("/runs/{run_id}", response_model=RunRead)
+def get_run(run_id: uuid.UUID, session: Session = Depends(get_session)):
+    """Get the full run record using the run_id returned by POST /jobs/claim."""
+    return RunRead.model_validate(get_run_or_404(session, run_id))
 
 
 @app.patch("/things/{thing_id}", response_model=ThingRead)
@@ -1154,9 +1168,7 @@ def submit_result(run_id: uuid.UUID, item: RunResultIn,
     uploader channels) and the `rel` edges (#137), backfilling NULL fields we already knew
     (#147); on failure it records the failure only (C8).
     """
-    run = session.get(Run, run_id)
-    if run is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
+    run = get_run_or_404(session, run_id)
     # A run is finalized exactly once: `_finish` stamps `endtime` on every terminal path.
     # Reject a second result for the same run (409) so a worker that posts a result, has the
     # response lost to a transient error, and then reports a failure (job_runner.report_failure)
