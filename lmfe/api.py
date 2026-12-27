@@ -13,6 +13,8 @@ import asyncio
 import glob
 import tempfile
 import uuid
+from collections import OrderedDict
+from time import monotonic
 from typing import Optional
 from urllib.parse import urljoin
 import fastapi
@@ -38,6 +40,10 @@ TAG_SEARCH_MAX = 100
 THUMB_TYPES = {"image/jpeg": ".jpg", "image/png": ".png",
                "image/webp": ".webp", "image/gif": ".gif"}
 THUMB_MAX_BYTES = 20 * 1024 * 1024
+# Back off per source URL, not per thing: a refreshed URL can work immediately.
+THUMB_4XX_TTL = 5 * 60
+THUMB_4XX_LIMIT = 1024
+_thumb_retry_after: OrderedDict[str, float] = OrderedDict()
 
 app = fastapi.FastAPI()
 
@@ -253,12 +259,22 @@ async def _fetch_thumb(url: str) -> tuple[bytes, str]:
     """Fetch a thumbnail from its source URL -> (body, content-type). This is the seam a
     future version replaces with OI-object screencap generation. 404s on anything
     unusable — fetch error, non-2xx, unknown/non-image type, oversized body — so the
-    consumer sees one no-thumb signal and nothing bogus is ever cached."""
+    consumer sees one no-thumb signal and nothing bogus is written to disk."""
+    retry_at = _thumb_retry_after.get(url)
+    if retry_at is not None:
+        if monotonic() < retry_at:
+            raise fastapi.HTTPException(status_code=404, detail="Thumbnail fetch failed")
+        del _thumb_retry_after[url]
     try:
         async with httpx.AsyncClient(timeout=10, follow_redirects=True) as client:
             resp = await client.get(url)
     except httpx.HTTPError as exc:
         raise fastapi.HTTPException(status_code=404, detail="Thumbnail fetch failed") from exc
+    if resp.is_client_error:
+        _thumb_retry_after[url] = monotonic() + THUMB_4XX_TTL
+        _thumb_retry_after.move_to_end(url)
+        if len(_thumb_retry_after) > THUMB_4XX_LIMIT:
+            _thumb_retry_after.popitem(last=False)
     ctype = resp.headers.get("content-type", "").split(";")[0].strip().lower()
     if resp.is_error or ctype not in THUMB_TYPES or len(resp.content) > THUMB_MAX_BYTES:
         raise fastapi.HTTPException(status_code=404, detail="Thumbnail fetch failed")
@@ -274,8 +290,8 @@ async def get_thumb(thing_id: uuid.UUID):
     the thing's thumbnail_url on first request. A cache hit is served straight off disk
     with no backend calls; once cached it is kept until the file is deleted. Every miss —
     unknown thing, null thumbnail_url, failed fetch — is a 404 (the SPA/mobile treat any
-    non-200 as no-thumb); failures are not cached, so the next request retries. thing_id
-    is typed as a UUID (unlike the str elsewhere) because it becomes a cache filename."""
+    non-200 as no-thumb). Only upstream image 4xx responses suppress retries briefly,
+    in memory per worker. thing_id is typed as a UUID because it becomes a filename."""
     hits = glob.glob(os.path.join(THUMB_DIR, f"{thing_id}.*"))
     if hits:
         return _thumb_response(hits[0])
