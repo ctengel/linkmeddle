@@ -2425,6 +2425,30 @@ def _seed_run_at(thing_id: str, success, offset_secs: int,
         return str(run.id)
 
 
+def test_get_run_by_id(client):
+    thing_id = _seed_thing(type="playlist", url="http://e/run-detail")
+    older = _seed_run_at(thing_id, True, 0, data_json={"raw": 1})
+    active = _seed_run_at(thing_id, None, 10)
+
+    # A job ID alone should yield the same full detail as the per-thing history.
+    history = {r["id"]: r for r in client.get(f"/things/{thing_id}/runs").json()}
+    for run_id in (active, older):
+        resp = client.get(f"/runs/{run_id}")
+        assert resp.status_code == 200
+        assert resp.json() == history[run_id]
+    assert history[older]["data_json"] == {"raw": 1}
+
+
+def test_get_run_unknown_id(client):
+    resp = client.get(f"/runs/{uuid.uuid4()}")
+    assert resp.status_code == 404
+    assert resp.json()["detail"] == "Run not found"
+
+
+def test_get_run_invalid_id(client):
+    assert client.get("/runs/not-a-uuid").status_code == 422
+
+
 def test_runs_feed_empty(client):
     assert client.get("/runs/").json() == []
 
