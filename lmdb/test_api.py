@@ -855,6 +855,20 @@ def test_ingest_fans_out(client):
     assert chans and all(c["bucket"] == "plbucket" for c in chans)
 
 
+@pytest.mark.parametrize("flags", [(False, True), (True, False), (False, False), (True, True)])
+def test_upsert_rel_edges_folds_duplicate_pairs(client, flags):
+    parent = uuid.UUID(_seed_thing(type="channel", url="http://example/parent"))
+    child = uuid.UUID(_seed_thing(type="video", url="http://example/child"))
+    with _session() as s:
+        # A single batch must target the pair only once, regardless of input order.
+        api._upsert_rel_edges(s, ((parent, child, flag) for flag in flags))
+        assert s.get(models.Rel, (parent, child)).channel is any(flags)
+        # A later plain membership must not downgrade an uploader relationship.
+        api._upsert_rel_edges(s, [(parent, child, False)])
+        s.expire_all()
+        assert s.get(models.Rel, (parent, child)).channel is any(flags)
+
+
 def test_ingest_duplicate_entries(client):
     # A playlist that lists the same video twice: both stubs remap to one thing id, which used
     # to emit duplicate (parent, child) rel rows in one ON CONFLICT batch -> CardinalityViolation
