@@ -56,6 +56,8 @@ pytest lmdb/test_api.py
 
 ### Closing out a stuck job
 
+Look for a `START run=… thing=…` line in the worker log with no matching `FINISH` or `FAIL` for that run ID. The same thing can run more than once. Check that the worker has stopped and the run is still in progress before closing it out.
+
 If a worker dies mid-job, its `run` row is left in progress (`success IS NULL`, `endtime IS NULL`). There is no admin endpoint for this — finalize it by posting a failure result to the same endpoint a worker would use.
 
 ```bash
