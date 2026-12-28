@@ -207,11 +207,16 @@ def main(argv: list[str] | None = None) -> int:
         if job is None:
             break
         count += 1
+        # #186: flush before doing any work so a stuck run is visible even in redirected logs.
+        thing = job.get("thing") or {}
+        details = (f"run={job.get('run_id')} thing={thing.get('id')} "
+                   f"download={job.get('download')}")
+        print(f"START {details}", flush=True)
         try:
             succ = initiate_job(LINKMEDDLE_PLAPI, job, WORKER)
         except Exception as exc:  # never let one job kill the loop
             succ = False
-            url = (job.get("thing") or {}).get("url")
+            url = thing.get("url")
             # Unexpected crash (NOT a YoutubeDLError, which run_bknd handles cleanly): almost
             # always an unwrapped error from inside yt-dlp. Log type + url + traceback so it
             # reads like an extractor fault, not a mystery one-liner. print the traceback
@@ -225,14 +230,15 @@ def main(argv: list[str] | None = None) -> int:
             # let the exception propagate and crash the worker — a network error here means
             # something is structurally wrong, not just a bad job.
             report_failure(LINKMEDDLE_PLAPI, job, WORKER)
-        if not succ:
+        if succ:
+            print(f"FINISH {details}", flush=True)
+        else:
             status = 1
             fails += 1
             # Log every failure explicitly: warnings.warn dedupes by (message, lineno) so
             # repeated identical failures (e.g. no-url stubs) print once, and several fail
             # paths are silent. This guarantees `fails` == count of FAIL lines for diagnosis.
-            url = (job.get("thing") or {}).get("url")
-            print(f"FAIL run={job['run_id']} download={job['download']} url={url!r}")
+            print(f"FAIL {details} url={thing.get('url')!r}", flush=True)
         if fails >= 3:
             print(f"Stopping after {fails} fails, and {count} jobs; worker={WORKER}.")
             return status

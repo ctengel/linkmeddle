@@ -251,9 +251,37 @@ def test_init_download_cookie_404_falls_back(monkeypatch):
     assert captured["cookies"] is None  # yt-dlp got no cookiefile
 
 
-# --- main(): a raising job is reported as a failure, not just logged --------------------
+# --- main(): job lifecycle and failure reporting ---------------------------------------
 
-def test_main_reports_failure_on_raising_job(monkeypatch):
+@pytest.fixture
+def worker_space(monkeypatch):
+    # Keep the job loop tests independent of the test machine's free disk space.
+    monkeypatch.setattr(job_runner, "enough_free_space", lambda: True)
+
+
+def test_main_logs_job_start_and_finish(monkeypatch, capsys, worker_space):
+    # #186: identify the job before work starts and again before the worker sleeps.
+    jobs = iter([{"run_id": "r1", "download": True,
+                  "thing": {"id": "t1", "url": "https://example.com/private"}}])
+
+    def work(*args):
+        print("working")
+        return True
+
+    monkeypatch.setattr(job_runner, "claim_job", lambda *a: next(jobs, None))
+    monkeypatch.setattr(job_runner, "initiate_job", work)
+    monkeypatch.setattr(job_runner.time, "sleep", lambda _: print("sleeping"))
+
+    assert job_runner.main([]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("START run=r1 thing=t1")
+    assert lines[1] == "working"
+    assert lines[2].startswith("FINISH run=r1 thing=t1")
+    assert lines[3] == "sleeping"
+    assert all("private" not in line for line in lines)
+
+
+def test_main_reports_failure_on_raising_job(monkeypatch, capsys, worker_space):
     # A job that raises while running must be reported as a failure (info=None -> success=False)
     # so the run is finalized and the thing backs off; otherwise it is re-claimed forever.
     jobs = iter([{"run_id": "rX", "download": False, "cookies": False,
@@ -268,12 +296,16 @@ def test_main_reports_failure_on_raising_job(monkeypatch):
     reported = {}
     monkeypatch.setattr(job_runner, "post_result",
                         lambda api, run_id, info, **k: reported.update(run_id=run_id, info=info))
-    rc = job_runner.main()
+    rc = job_runner.main([])
     assert rc == 1
     assert reported["run_id"] == "rX" and reported["info"] is None  # posted a failure
+    out = capsys.readouterr().out
+    assert "START run=rX thing=tX" in out
+    assert out.count("FAIL run=rX thing=tX") == 1
+    assert "FINISH" not in out
 
 
-def test_main_logs_each_failure(monkeypatch, capsys):
+def test_main_logs_each_failure(monkeypatch, capsys, worker_space):
     # Each failing job must print its own FAIL line so `fails` == count of visible lines,
     # independent of warnings.warn dedup (the no-url stub case prints once otherwise).
     jobs = iter([{"run_id": f"r{i}", "download": False, "cookies": False,
@@ -282,15 +314,17 @@ def test_main_logs_each_failure(monkeypatch, capsys):
     monkeypatch.setattr(job_runner, "claim_job", lambda *a, **k: next(jobs, None))
     monkeypatch.setattr(job_runner, "initiate_job", lambda *a, **k: False)
     monkeypatch.setattr(job_runner.time, "sleep", lambda *_: None)  # #174 between-jobs pause
-    rc = job_runner.main()
+    rc = job_runner.main([])
     out = capsys.readouterr().out
     assert rc == 1
     assert out.count("FAIL run=") == 3
-    assert "r0" in out and "r1" in out and "r2" in out
+    for i in range(3):
+        assert f"START run=r{i} thing=t{i}" in out
+        assert f"FAIL run=r{i} thing=t{i}" in out
     assert "Stopping after 3 fails" in out
 
 
-def test_main_pauses_after_reporting(monkeypatch):
+def test_main_pauses_after_reporting(monkeypatch, worker_space):
     # #174: the between-jobs pause must fire AFTER the job's result is reported (not before,
     # as it used to when the sleep lived inside init_download), and be longer for a failed run.
     jobs = iter([{"run_id": "ok", "download": False, "cookies": False,
