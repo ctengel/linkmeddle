@@ -12,6 +12,8 @@ Single worker in 4.0; the claim endpoint's SKIP LOCKED makes it safe once a 2nd 
 import os
 import time
 import shutil
+import signal
+import threading
 import socket
 import argparse
 import traceback
@@ -185,7 +187,12 @@ def main(argv: list[str] | None = None) -> int:
     `--no-extractor` (mutually exclusive) pins it to things no extractor has identified yet
     (#210). Run the process N times (each with its own filter) for parallel/heterogeneous
     workers."""
-    parser = argparse.ArgumentParser(description="LinkMeddle job runner")
+    parser = argparse.ArgumentParser(
+        description="LinkMeddle job runner",
+        epilog="Send SIGUSR1 (kill -USR1 PID) to finish the current job and stop. "
+               "A pause already in progress will finish first."
+               if hasattr(signal, "SIGUSR1") else None,
+    )
     group = parser.add_mutually_exclusive_group()
     group.add_argument("-e", "--extractor", default=None,
                         help="only claim jobs for this yt-dlp extractor (e.g. youtube)")
@@ -193,16 +200,35 @@ def main(argv: list[str] | None = None) -> int:
                         help="only claim jobs whose extractor is not yet known "
                              "(extractor_key IS NULL)")
     args = parser.parse_args(argv)
+    stopping = False
+
+    def request_stop(signum, frame):
+        nonlocal stopping
+        stopping = True
+
+    if not hasattr(signal, "SIGUSR1") or threading.current_thread() is not threading.main_thread():
+        return _run(args, lambda: False)
+    previous = signal.signal(signal.SIGUSR1, request_stop)
+    try:
+        return _run(args, lambda: stopping)
+    finally:
+        signal.signal(signal.SIGUSR1, previous)
+
+
+def _run(args, should_stop):
     status = 0
     count = 0
     fails = 0
-    while True:
+    while not should_stop():
         succ = False
         # Disk-space backpressure: stop claiming once the scratch disk is near-full (#195),
         # rather than failing the download mid-write and orphaning a partial file.
         if not enough_free_space():
             status = 1
             break
+        if should_stop():
+            break
+        # A claim already in flight may reserve a job. Always finish and report it.
         job = claim_job(LINKMEDDLE_PLAPI, WORKER, args.extractor, args.no_extractor)
         if job is None:
             break
@@ -238,6 +264,8 @@ def main(argv: list[str] | None = None) -> int:
             return status
         # #174: the job's result is already reported above (initiate_job/report_failure) —
         # pause between jobs now, so reporting is never delayed by the politeness sleep.
+        if should_stop():
+            break
         time.sleep(FAILURE_PAUSE_SECONDS if not succ else SUCCESS_PAUSE_SECONDS)
     print(f"Ran {count} job(s); worker={WORKER}.")
     return status
