@@ -468,3 +468,14 @@ table.admin tr.bulk-fail td { background: color-mix(in srgb, var(--gF) 14%, tran
 }
 
 .error-box { color: var(--gF); font-size: 13px; padding: 6px 0; }
+
+.backlog { margin-bottom: .75rem; }
+.backlog summary { cursor: pointer; }
+.backlog > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 2fr auto;
+  align-items: center;
+  gap: .6rem;
+  overflow-wrap: anywhere;
+}
+.backlog meter { width: 100%; }

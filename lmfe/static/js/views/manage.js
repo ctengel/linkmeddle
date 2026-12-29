@@ -10,6 +10,21 @@ import { escapeHtml, escapeAttr, thingRow, typeChip, urlCell, fmtDt,
 // first, so the tail is the least important.
 const FAILED_CAP = 10;
 
+function backlogSummary(title, labels) {
+  if (!labels.length) return "";
+  const counts = new Map();
+  for (const label of labels) {
+    const key = label || "Unknown";
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  const bars = [...counts].sort((a, b) => b[1] - a[1]).map(([key, count]) =>
+    `<div><span>${escapeHtml(key)}</span>
+      <meter aria-hidden="true" max="${labels.length}" value="${count}"></meter>
+      <span class="data">${count}</span></div>`).join("");
+  return `<details class="backlog" ${counts.size <= 5 ? "open" : ""}>
+    <summary>${escapeHtml(title)} · ${labels.length}</summary>${bars}</details>`;
+}
+
 export function renderManage() {
   const app = document.getElementById("app");
   app.innerHTML = `
@@ -55,7 +70,8 @@ async function loadNeedToFix() {
     const more = data.length > FAILED_CAP
       ? `<div class="muted">…and ${data.length - FAILED_CAP} more (see Browse)</div>`
       : "";
-    fill(el, rows + more, "Nothing broken \u{1F389}");
+    const summary = backlogSummary("Failures by extractor (incl. acked)", data.map(t => t.extractor_key));
+    fill(el, summary + rows + more, "Nothing broken \u{1F389}");
   } catch { fillError(el); }
 }
 
@@ -64,7 +80,8 @@ async function loadUpcomingJobs() {
   const el = document.getElementById("upcomingJobs");
   try {
     const data = await apiGet("/jobs/upcoming?limit=15");
-    fill(el, data.map((j) => thingRow(j.thing, {
+    const summary = backlogSummary("Queue preview by job type", data.map(j => j.kind));
+    fill(el, summary + data.map((j) => thingRow(j.thing, {
       extras: `${j.download ? `<span class="chip chip-dl">DL</span>` : `<span class="chip">${j.kind}</span>`}
                <span class="data muted">${j.thing.try_on || ""}</span>`,
     })).join(""), "Queue is empty — nothing due");
