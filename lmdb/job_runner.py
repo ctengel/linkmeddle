@@ -23,7 +23,11 @@ LINKMEDDLE_PLAPI = os.environ.get("LINKMEDDLE_PLAPI", "http://localhost:29072/")
 # Include the pid so concurrent workers on one host are distinguishable in run.worker (§4.5).
 WORKER = os.environ.get("LM_WORKER", f"{socket.gethostname()}/{os.getpid()}")
 CLAIM_TIMEOUT = 30
-RESULT_TIMEOUT = 64  # large playlists make a big POST body (mirrors the old plugin)
+RESULT_TIMEOUT = 64
+# The API may spend more than 64s ingesting a large playlist before replying (#230).
+PLAYLIST_READ_TIMEOUT = int(os.environ.get("LM_PLAYLIST_READ_TIMEOUT", "300"))
+if PLAYLIST_READ_TIMEOUT <= 0:
+    raise ValueError("LM_PLAYLIST_READ_TIMEOUT must be a positive number of seconds")
 # Free-space floor below which the worker refuses to claim. Shared env var/default with
 # pervellam (pervellam 6cffa41, #43) so the two tools share one knob.
 DEFAULT_MIN_FREE_BYTES = 32 * 1024**3  # 32 GiB
@@ -119,8 +123,9 @@ def post_result(api_base: str, run_id: str, info: dict | None, *,
                 success = oi_uuid is not None
                 body['best_oi'] = str(oi_uuid) if oi_uuid else None
     body['success'] = success
+    timeout = (RESULT_TIMEOUT, PLAYLIST_READ_TIMEOUT) if 'playlist' in body else RESULT_TIMEOUT
     resp = requests.post(f"{api_base.rstrip('/')}/jobs/{run_id}/result",
-                         json=body, timeout=RESULT_TIMEOUT)
+                         json=body, timeout=timeout)
     resp.raise_for_status()
     return resp.json()
 

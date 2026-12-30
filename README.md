@@ -24,6 +24,7 @@ pip install pytest-postgresql
 |---|---|
 | `DATABASE_URL` | PostgreSQL DSN; defaults to `postgresql+psycopg:///lmdb` |
 | `LINKMEDDLE_PLAPI` | Backend URL (used by CLI, frontend, yt-dlp postprocessor) |
+| `LM_PLAYLIST_READ_TIMEOUT` | Worker read timeout for playlist result POSTs, in positive whole seconds (default 300). The connection timeout stays at 64 seconds. |
 | `OBJIDX_URL` | Object Index base URL (required for uploads) |
 | `OBJIDX_AUTH` | Object Index auth token |
 | `OBJIDX_BUCKET_DEFAULT` | Default OI bucket (lmfe) |
