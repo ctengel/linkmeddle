@@ -855,6 +855,21 @@ def test_ingest_fans_out(client):
     assert chans and all(c["bucket"] == "plbucket" for c in chans)
 
 
+def test_upsert_rel_edges_folds_duplicate_channels(client):
+    with _session() as session:
+        parent, first, second, plain = [models.Thing(bucket="b") for _ in range(4)]
+        session.add_all([parent, first, second, plain])
+        session.flush()
+        edges = [(parent.id, first.id, True), (parent.id, second.id, False),
+                 (parent.id, first.id, False), (parent.id, second.id, True),
+                 (parent.id, plain.id, False)]
+        api._upsert_rel_edges(session, iter(edges))
+        api._upsert_rel_edges(session, [(parent.id, first.id, False)])
+        rows = session.exec(api.select(models.Rel)).all()
+        assert {r.child: r.channel for r in rows} == {
+            first.id: True, second.id: True, plain.id: False}
+
+
 def test_ingest_duplicate_entries(client):
     # A playlist that lists the same video twice: both stubs remap to one thing id, which used
     # to emit duplicate (parent, child) rel rows in one ON CONFLICT batch -> CardinalityViolation

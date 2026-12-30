@@ -13,6 +13,7 @@ use SQL `== None` / `!= None`, never Python `is None` (which silently evaluates 
 import os
 import uuid
 import datetime
+from collections.abc import Iterable
 from typing import Optional
 from contextlib import asynccontextmanager
 import sqlalchemy as sa
@@ -625,15 +626,21 @@ def _find_thing(session: Session, thing: Thing) -> Optional[Thing]:
 
 
 def _upsert_rel_edges(session: Session,
-                      edges: dict[tuple[uuid.UUID, uuid.UUID], bool]) -> None:
+                      edges: Iterable[tuple[uuid.UUID, uuid.UUID, bool]]) -> None:
     """Bulk-upsert (parent, child, channel) edges in one statement keyed on the (parent, child)
     PK, *monotonically upgrading* channel on conflict (existing OR incoming): never downgrades,
     idempotent on re-pull, and lets a later better-informed run raise a stale False->True.
     """
-    if not edges:
+    # Remapping may collapse distinct stubs onto one pair. PostgreSQL rejects repeated keys
+    # in one ON CONFLICT statement (CardinalityViolation), so apply the same OR within a batch.
+    folded: dict[tuple[uuid.UUID, uuid.UUID], bool] = {}
+    for parent, child, channel in edges:
+        key = (parent, child)
+        folded[key] = folded.get(key, False) or channel
+    if not folded:
         return
     stmt = pg_insert(Rel).values(
-        [{"parent": p, "child": c, "channel": ch} for (p, c), ch in edges.items()])
+        [{"parent": p, "child": c, "channel": ch} for (p, c), ch in folded.items()])
     stmt = stmt.on_conflict_do_update(
         index_elements=["parent", "child"],
         set_={"channel": Rel.__table__.c.channel.op("OR")(stmt.excluded.channel)})
@@ -667,14 +674,13 @@ def _merge_things(session: Session, survivor: Thing, loser: Thing) -> None:
     # survivor already shares can't trip the (parent, child) PK.
     rels = session.exec(
         select(Rel).where((Rel.parent == loser.id) | (Rel.child == loser.id))).all()
-    edges: dict[tuple[uuid.UUID, uuid.UUID], bool] = {}
+    edges = []
     for rel in rels:
         parent = survivor.id if rel.parent == loser.id else rel.parent
         child = survivor.id if rel.child == loser.id else rel.child
         session.delete(rel)
         if parent != child:
-            key = (parent, child)
-            edges[key] = edges.get(key, False) or rel.channel
+            edges.append((parent, child, rel.channel))
     session.flush()   # remove the loser's edges before re-inserting the remapped ones
     _upsert_rel_edges(session, edges)
     # Runs have no unique key on thing_id, so a plain re-point is enough.
@@ -973,20 +979,14 @@ def _fanout(session: Session, pull: models.PullThing, container: Thing,
         remap[stub.id] = thing.id
     session.flush()  # persist new stubs so the rel FKs resolve
 
-    # Build the edge set for the monotonic bulk upsert (`_upsert_rel_edges`). graph.rels has
-    # fresh, distinct child ids, but remap can collapse distinct stubs onto the same thing id
-    # (e.g. a playlist listing the same video twice), producing duplicate (parent, child) pairs
-    # after remap. Postgres rejects a single ON CONFLICT statement that proposes the same conflict
-    # key twice (CardinalityViolation), so merge duplicates here, OR-ing channel (the same
-    # monotonic-upgrade rule the upsert applies across pulls).
-    edges: dict[tuple[uuid.UUID, uuid.UUID], bool] = {}
+    edges = []
     for rel in graph.rels:
         # remap entries recorded before a mid-loop merge can point at a deleted loser row —
         # resolve through the merge map so the insert never references a dead id.
-        key = (_resolve(remap[rel.parent]), _resolve(remap[rel.child]))
-        if key[0] == key[1]:   # never a self-edge (a member that resolved to the container)
-            continue
-        edges[key] = edges.get(key, False) or rel.channel
+        parent = _resolve(remap[rel.parent])
+        child = _resolve(remap[rel.child])
+        if parent != child:   # never a self-edge (a member that resolved to the container)
+            edges.append((parent, child, rel.channel))
     _upsert_rel_edges(session, edges)
 
     # Schedule: the claimed top-level container backs off normally (§4.4); an inlined,
