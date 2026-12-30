@@ -551,6 +551,19 @@ def test_post_result_container_sends_playlist(monkeypatch):
     assert "playlist" in body and "video" not in body
 
 
+def test_post_result_longer_read_timeout_only_for_playlists(monkeypatch):
+    # #230: allow time for playlist ingestion without extending the connection timeout.
+    timeouts = []
+    monkeypatch.setattr(job_runner, "PLAYLIST_READ_TIMEOUT", 420)
+    monkeypatch.setattr(job_runner.requests, "post",
+                        lambda url, json=None, timeout=None: timeouts.append(timeout) or _Resp())
+    playlist = {"id": "pl", "webpage_url": "https://e/pl", "entries": []}
+    video = {"id": "solo", "webpage_url": "https://e/v/solo", "title": "Solo"}
+    for info in (playlist, video, None):
+        job_runner.post_result("http://api/", "r", info, download=False)
+    assert timeouts == [(64, 420), 64, 64]
+
+
 def test_is_both_detects_video_plus_entries():
     # #164: entries coexisting with top-level media (formats / oi_uuid / requested_downloads)
     # is the ambiguous "both" shape; entries-only or media-only is not.
